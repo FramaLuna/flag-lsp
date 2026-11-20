@@ -1,27 +1,9 @@
-@trust
 use fs
 use json
 use os
 
-STD_INPUT_HANDLE = 0xffff_fff6
-O_BINARY = 0x8000
-
 extern "c":
-    func read(fd: i32, at: *bytes, size: usize) -> i64
-    func dup(fd: i32) -> i32
-    func dup2(from: i32, to: i32) -> i32
-    func close(fd: i32) -> i32
-    func fileno(stream: *bytes) -> i32
     func getpid() -> i32
-    func poll(watch: *Poll, count: u64, wait: i32) -> i32
-    func _setmode(fd: i32, mode: i32) -> i32
-    func GetStdHandle(which: u32) -> *bytes
-    func PeekNamedPipe(pipe: *bytes, into: *bytes, size: u32, got: *u32, available: *u32, left: *u32) -> i32
-
-type Poll:
-    fd: i32
-    events: i16
-    happened: i16
 
 type Opened:
     path: &str
@@ -34,103 +16,72 @@ type Shown:
 
 type Place:
     path: &strview
-    line: usize
-    column: usize
+    line: i64
+    column: i64
 
 context server:
-    input: &str
-    root: &str
-    exclude: &list[&str]
-    documents: &list[Opened]
-    waiting: &list[&str]
-    shown: &list[Shown]
-    compiler: &str
-    scratch: &str
+    input: &str = heap("")
+    root: &str = heap("")
+    exclude: &list[&str] = heap([])
+    documents: &list[Opened] = heap([])
+    waiting: &list[&str] = heap([])
+    shown: &list[Shown] = heap([])
+    compiler: &str = heap("")
+    scratch: &str = heap("")
     memory: bool
 
 func main() -> i32:
-    binary_stdio()
     server.compiler = dir_of(executable()) + "flagc"
     if not exists(server.compiler) and not exists(server.compiler + ".exe"):
         server.compiler = "flagc"
-    folder := env("TEMP")
-    if folder is null:
-        folder = "/tmp"
-    server.scratch = folder + "/flagls-" + getpid()
+    server.scratch = (env("TEMP") ifnull "/tmp") + "/flagls-" + getpid() + ".overlay"
     while true:
         with scratch():
             body := receive()
             if body is null or not handle(body):
                 break
-    _ = remove(server.scratch + ".overlay")
-    _ = remove(server.scratch + ".out")
+    _ = remove_file(server.scratch)
     return 0
-
-func binary_stdio() where @windows():
-    _setmode(0, O_BINARY)
-    _setmode(1, O_BINARY)
-
-func binary_stdio() where not @windows():
-    return
 
 func receive() -> &strview|null:
     while true:
         text := view(server.input)
         head := find(text, "\r\n\r\n")
-        if head is usize:
-            length: usize = 0
+        if head is i64:
+            length := 0
             for line in split(text[0:head], "\r\n"):
                 if starts_with(line, "Content-Length:"):
                     given := parse_int(trim(line[15:line.len]))
                     if given is i64 and given >= 0:
-                        length = usize(given)
+                        length = given
             if text.len >= head + 4 + length:
-                body := temp(text[head + 4:head + 4 + length])
-                rest: &str = text[head + 4 + length:text.len]
-                free(server.input)
-                server.input = rest
+                body := tmp(text[head + 4:head + 4 + length])
+                server.input = text[head + 4 + length:text.len]
                 return body
-        if server.waiting.len > 0 and not input_within(150):
+        if server.waiting.len > 0 and not ready(stdin, 0.15):
             with scratch():
                 check_next()
-        else:
-            reserve(server.input, server.input.len + 65536)
-            got := read(0, (ptr(server.input.*) as usize + server.input.len) as *bytes, server.input.cap - server.input.len)
-            if got <= 0:
-                return null
-            server.input.len += usize(got)
-
-func input_within(ms: i32) -> bool where not @windows():
-    watch := Poll{0, 1, 0}
-    return poll(ptr(watch), 1, ms) != 0
-
-func input_within(ms: i32) -> bool where @windows():
-    pipe := GetStdHandle(STD_INPUT_HANDLE)
-    for i in 0..ms / 10:
-        available: u32 = 0
-        if PeekNamedPipe(pipe, usize(0) as *bytes, 0, usize(0) as *u32, ptr(available), usize(0) as *u32) == 0 or available > 0:
-            return true
-        sleep(0.01)
-    return false
+        elif read(stdin, server.input, 65536) iferror 0 == 0:
+            return null
 
 func handle(s: &strview) -> bool:
-    d := parse(s)
+    d := parse_json(s)
     if d is NotJson:
         return true
     defer free(d)
-    method := text(d, get(d, 0, "method"))
+    method := text(d, get(d, 0, "method")) ifnull ""
     id := get(d, 0, "id")
     id_text: &strview = "null"
-    if id is usize:
+    if id is i64:
         id_text = raw(d, id)
     params := get(d, 0, "params")
-    path := uri_path(text(d, get(d, params, "textDocument.uri")))
+    path := uri_path(text(d, get(d, params, "textDocument.uri")) ifnull "")
     switch method:
     case "initialize":
-        server.root = uri_path(text(d, get(d, params, "rootUri")))
+        server.root = uri_path(text(d, get(d, params, "rootUri")) ifnull "")
         list := get(d, params, "initializationOptions.exclude")
         for i in 0..count(d, list):
-            entry: &str = text(d, item(d, list, i))
+            entry: &str = heap(text(d, item(d, list, i)) ifnull "")
             while ends_with(entry, "/"):
                 entry.len -= 1
             append(server.exclude, entry)
@@ -138,18 +89,18 @@ func handle(s: &strview) -> bool:
         server.memory = memory is bool and memory
         reply(id_text, "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true}}")
     case "initialized":
-        found := walk(server.root)
-        if found is &slice[&strview]:
+        found := walk_dir(server.root)
+        if found is &listview[&strview]:
             for file in found:
                 if ends_with(file, ".flg"):
                     wait(file)
     case "textDocument/didOpen", "textDocument/didChange":
-        content := text(d, get(d, params, "textDocument.text"))
+        content := text(d, get(d, params, "textDocument.text")) ifnull ""
         changes := get(d, params, "contentChanges")
         if count(d, changes) > 0:
-            content = text(d, get(d, item(d, changes, count(d, changes) - 1), "text"))
+            content = text(d, get(d, item(d, changes, count(d, changes) - 1), "text")) ifnull ""
         forget(path)
-        append(server.documents, Opened{path, content})
+        append(server.documents, Opened{heap(path), heap(content)})
         wait(path)
     case "textDocument/didClose":
         forget(path)
@@ -160,16 +111,16 @@ func handle(s: &strview) -> bool:
         result: &strview = "null"
         if row is i64 and units_in is i64 and not excluded(path):
             code := text_of(path)
-            start := line_start(code, usize(row) + 1)
+            start := line_start(code, row + 1)
             at := start
-            while at < code.len and items(code)[at] != '\n' and i64(units(code, start, at)) < units_in:
+            while at < code.len and items(code)[at] != '\n' and units(code, start, at) < units_in:
                 at += 1
-            files: &list[&strview]
+            files: &list[&strview] = heap([])
             defer free(files)
             program(path, files)
-            found: &str
+            found: &str = heap("")
             defer free(found)
-            for answer in split(flagc(files, path + ":" + (usize(row) + 1) + ":" + (at - start + 1)), "\n"):
+            for answer in split(flagc(files, path + ":" + (row + 1) + ":" + (at - start + 1)), "\n"):
                 if method == "textDocument/definition" and starts_with(answer, "definition "):
                     if found.len > 0:
                         found += ","
@@ -181,47 +132,33 @@ func handle(s: &strview) -> bool:
             if found.len > 0 and method == "textDocument/definition":
                 result = "[" + found + "]"
             elif found.len > 0:
-                shown: &str = "{\"contents\":{\"kind\":\"markdown\",\"value\":"
-                quoted(shown, "```flag\n" + found + "\n```")
-                result = shown + "}}"
-                free(shown)
+                result = "{\"contents\":{\"kind\":\"markdown\",\"value\":" + quoted("```flag\n" + found + "\n```") + "}}"
         reply(id_text, result)
     case "shutdown":
         reply(id_text, "null")
     case "exit":
         return false
     case:
-        if id is usize:
+        if id is i64:
             send("{\"jsonrpc\":\"2.0\",\"id\":" + id_text + ",\"error\":{\"code\":-32601,\"message\":\"flagls does not handle " + method + "\"}}")
     return true
 
 func check_next():
-    path := temp(server.waiting[0])
-    files: &list[&strview]
+    path := tmp(server.waiting[0])
+    files: &list[&strview] = heap([])
     defer free(files)
-    key: &strview
-    fresh: &list[Shown]
+    key: &strview = ""
+    fresh: &list[Shown] = heap([])
     defer free(fresh)
     if not excluded(path):
         key = program(path, files)
-        said := flagc(files, "")
-        plain: &str
-        defer free(plain)
-        at: usize = 0
-        while at < said.len:
-            if items(said)[at] == 27:
-                while at < said.len and items(said)[at] != 'm':
-                    at += 1
-            else:
-                add_byte(plain, items(said)[at])
-            at += 1
-        message: &strview
+        message: &strview = ""
         severity := 1
-        note: &strview
-        origin: &strview
-        related: &str
+        note: &strview = ""
+        origin: &strview = ""
+        related: &str = heap("")
         defer free(related)
-        for line in split(plain, "\n"):
+        for line in split(flagc(files, ""), "\n"):
             if starts_with(line, "error: ") or starts_with(line, "warning: "):
                 if message.len > 0:
                     append(fresh, diagnostic(key, severity, message, origin, related, files))
@@ -240,17 +177,15 @@ func check_next():
             elif starts_with(line, "  --> ") and message.len > 0:
                 if related.len > 0:
                     related += ","
-                related += "{\"location\":" + location(place(line[6:line.len])) + ",\"message\":"
-                quoted(related, note)
-                related += "}"
+                related += "{\"location\":" + location(place(line[6:line.len])) + ",\"message\":" + quoted(note) + "}"
         if message.len > 0:
             append(fresh, diagnostic(key, severity, message, origin, related, files))
-    touched: &list[&strview]
+    touched: &list[&strview] = heap([])
     defer free(touched)
-    kept: &list[Shown]
+    kept: &list[Shown] = heap([])
     for e in server.shown:
         if e.key == key or e.path == path:
-            append(touched, temp(e.path))
+            append(touched, tmp(e.path))
             free(e.key)
             free(e.path)
             free(e.json)
@@ -266,7 +201,7 @@ func check_next():
         for j in 0..i:
             first = first and touched[j] != touched[i]
         if first:
-            body: &str = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + uri(touched[i]) + ",\"diagnostics\":["
+            body: &str = heap("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":" + uri(touched[i]) + ",\"diagnostics\":[")
             listed := false
             for e in server.shown:
                 if e.path == touched[i]:
@@ -277,7 +212,7 @@ func check_next():
             body += "]}}"
             send(body)
             free(body)
-    left: &list[&str]
+    left: &list[&str] = heap([])
     for w in server.waiting:
         done := w == path
         for f in files:
@@ -289,17 +224,15 @@ func check_next():
     free(server.waiting)
     server.waiting = left
 
-func diagnostic(key: &strview, severity: i32, message: &strview, origin: &strview, related: &strview, files: &slice[&strview]) -> Shown:
+func diagnostic(key: &strview, severity: i64, message: &strview, origin: &strview, related: &strview, files: &listview[&strview]) -> Shown:
     spot := origin
     if spot.len == 0:
         spot = files[0] + ":1:1"
-    entry: &str = "{\"range\":" + span(place(spot)) + ",\"severity\":" + severity + ",\"source\":\"flagc\",\"message\":"
-    quoted(entry, message)
-    entry += ",\"relatedInformation\":[" + related + "]}"
-    return Shown{key, place(spot).path, entry}
+    entry := "{\"range\":" + span(place(spot)) + ",\"severity\":" + severity + ",\"source\":\"flagc\",\"message\":" + quoted(message) + ",\"relatedInformation\":[" + related + "]}"
+    return Shown{heap(key), heap(place(spot).path), heap(entry)}
 
 func place(text: &strview) -> Place:
-    cuts: &list[usize]
+    cuts: &list[i64] = heap([])
     defer free(cuts)
     for i in 0..text.len:
         if items(text)[i] == ':':
@@ -311,7 +244,7 @@ func place(text: &strview) -> Place:
         line := parse_int(text[a + 1:b])
         column := parse_int(text[b + 1:text.len])
         if line is i64 and column is i64 and line > 0 and column > 0:
-            out = Place{text[0:a], usize(line), usize(column)}
+            out = Place{text[0:a], line, column}
     return out
 
 func location(p: Place) -> &strview:
@@ -330,20 +263,20 @@ func span(p: Place) -> &strview:
         at += 1
     return "{\"start\":{\"line\":" + (p.line - 1) + ",\"character\":" + first + "},\"end\":{\"line\":" + (p.line - 1) + ",\"character\":" + units(code, start, at) + "}}"
 
-func units(code: &strview, from: usize, to: usize) -> usize:
-    n: usize = 0
+func units(code: &strview, from: i64, to: i64) -> i64:
+    n := 0
     for i in from..to:
         b := items(code)[i]
         if b < 0x80 or b >= 0xC0:
-            n += 1 + usize(b >= 0xF0)
+            n += 1 + i64(b >= 0xF0)
     return n
 
 func is_word(b: u8) -> bool:
     return b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_' or b >= 0x80
 
-func line_start(code: &strview, line: usize) -> usize:
-    at: usize = 0
-    row: usize = 1
+func line_start(code: &strview, line: i64) -> i64:
+    at := 0
+    row := 1
     while row < line and at < code.len:
         if items(code)[at] == '\n':
             row += 1
@@ -353,11 +286,11 @@ func line_start(code: &strview, line: usize) -> usize:
 func program(path: &strview, files: *&list[&strview]) -> &strview:
     folder := dir_of(path)
     folder.len -= 1
-    mains: usize = 0
+    mains := 0
     names := list_dir(folder)
-    if names is &slice[&strview]:
+    if names is &listview[&strview]:
         for name in names:
-            line := join(folder, name)
+            line := join_path(folder, name)
             if ends_with(name, ".flg") and not excluded(line):
                 code := text_of(line)
                 if starts_with(code, "func main(") or contains(code, "\nfunc main("):
@@ -369,44 +302,35 @@ func program(path: &strview, files: *&list[&strview]) -> &strview:
         return path
     return folder
 
-func flagc(files: &slice[&strview], at: &strview) -> &strview:
-    overlay: &str
+func flagc(files: &listview[&strview], at: &strview) -> &strview:
+    overlay: &str = heap("")
     defer free(overlay)
     for d in server.documents:
         overlay += d.path + "\n" + d.text.len + "\n" + d.text
-    _ = write_file(server.scratch + ".overlay", overlay)
-    command: &list[&strview] = heap([view(server.compiler), "-check", "-overlay", server.scratch + ".overlay"])
+    _ = write_file(server.scratch, overlay)
+    command: &list[&strview] = heap([view(server.compiler), "-check", "-overlay", server.scratch])
     defer free(command)
     if at.len > 0:
         append(command, "-at")
         append(command, at)
     elif server.memory:
         append(command, "-memory")
-    for f in files:
-        append(command, f)
-    said := create(server.scratch + ".out")
-    if said is CannotCreate:
-        return ""
-    kept_out := dup(1)
-    kept_err := dup(2)
-    dup2(fileno(said.handle), 1)
-    dup2(fileno(said.handle), 2)
-    status := run(command)
-    dup2(kept_out, 1)
-    dup2(kept_err, 2)
-    close(kept_out)
-    close(kept_err)
-    close(said)
-    return text_of(server.scratch + ".out") + "\nstatus " + status
+    append(command, files)
+    said: &str = heap("")
+    defer free(said)
+    status := output(command, said)
+    if status is FsError:
+        return "error: " + status
+    return said + "\nstatus " + status
 
 func text_of(path: &strview) -> &strview:
     for d in server.documents:
         if d.path == path:
             return d.text
-    code := read_text_file(path)
+    code := read_file(path)
     if code is FsError:
         return ""
-    kept := temp(code)
+    kept := tmp(code)
     free(code)
     return kept
 
@@ -431,21 +355,20 @@ func wait(path: &strview):
     for w in server.waiting:
         if w == path:
             return
-    file: &str = path
-    append(server.waiting, file)
+    append(server.waiting, heap(path))
 
 func reply(id: &strview, result: &strview):
     send("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}")
 
 func send(body: &strview):
-    write(1, "Content-Length: " + body.len + "\r\n\r\n" + body)
+    write(stdout, "Content-Length: " + body.len + "\r\n\r\n" + body)
 
 func uri_path(uri: &strview) -> &strview:
-    out: &str
+    out: &str = heap("")
     defer free(out)
     if not starts_with(uri, "file://"):
         return ""
-    at: usize = 7
+    at := 7
     while at < uri.len:
         code: u64|null = null
         if items(uri)[at] == '%' and at + 2 < uri.len:
@@ -457,12 +380,12 @@ func uri_path(uri: &strview) -> &strview:
             add_byte(out, items(uri)[at])
             at += 1
     if out.len > 2 and items(out)[2] == ':':
-        return temp(out[1:out.len])
-    return temp(out)
+        return tmp(out[1:out.len])
+    return tmp(out)
 
 func uri(path: &strview) -> &strview:
     digits: &strview = "0123456789ABCDEF"
-    out: &str = "\"file://"
+    out: &str = heap("\"file://")
     defer free(out)
     if not starts_with(path, "/"):
         out += "/"
@@ -470,6 +393,6 @@ func uri(path: &strview) -> &strview:
         if is_word(b) and b < 0x80 or b == '/' or b == '.' or b == '-' or b == '~':
             add_byte(out, b)
         else:
-            out += "%" + digits[usize(b) / 16:usize(b) / 16 + 1] + digits[usize(b) % 16:usize(b) % 16 + 1]
+            out += "%" + digits[b / 16:b / 16 + 1] + digits[b % 16:b % 16 + 1]
     out += "\""
-    return temp(out)
+    return tmp(out)
