@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (not released yet)
+
+For Flag 0.6.0.
+
+- The syntax highlighting knows the words of Flag 0.6: `assert`, `pass`, `parallel`, `reverse`, `switch`, `case`, `with` and `return` are keywords anywhere, `inf` and `nan` are values, `inline` and `noinline` go before a `func` or an `operator`, `shared` and `inherited` before a `context`, `type` before a `$T` takes a type, and `..=` is an operator
+- The types are those of Flag 0.6: `bool8` to `bool64`, `wstr`, `listview`, `ring`, `simd`, `atomic` and `never`, without `usize` and `slice`
+- An `operator` declares any name, like `operator [](g: Grid, c: Cell)`, `operator next` and `operator hash`
+- `sizeof` and `can_assign` are no longer builtins, they are `@sizeof` and `@can_assign`
+
 ## 0.2.0
 
 For Flag 0.1.0 or later.

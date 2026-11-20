@@ -122,14 +122,14 @@
       "match": "@(trust|check)\\b"
     },
     "keyword-as-member": {
-      "comment": "A keyword right after '.' is a field name: t.type.",
+      "comment": "A declaration word right after '.' is a field name: t.type.",
       "name": "variable.other.member.flag",
-      "match": "(?<=\\.)(if|elif|else|while|for|in|reverse|return|is|and|or|xor|not|as|where|break|continue|defer|try|trust|iferror|ifnull|case|func|type|enum|error|operator|fatptr|packed|export|extern|module|use|priv|switch|with|context)\\b"
+      "match": "(?<=\\.)(func|type|module|use|extern|context|operator|priv|packed|export|inline|noinline|enum|fatptr|error|where)\\b"
     },
     "keyword-as-variable": {
-      "comment": "A declaration word right before ':', '=' or '.' is a name: type: usize.",
+      "comment": "A declaration word right before ':', '=' or '.' is a name: type: i64.",
       "name": "variable.other.flag",
-      "match": "\\b(func|type|enum|error|operator|fatptr|packed|export|extern|module|use|priv|switch|with|context)\\b(?=\\s*[:=.])"
+      "match": "\\b(func|type|module|use|extern|context|operator|priv|packed|export|inline|noinline|enum|fatptr|error|where)\\b(?=\\s*[:=.])"
     },
     "module-header": {
       "match": "^(module)\\s+([A-Za-z_][A-Za-z0-9_]*)",
@@ -160,7 +160,7 @@
       }
     },
     "function-decl": {
-      "match": "^\\s*(?:(priv|export)\\s+)?(func)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "match": "^\\s*((?:(?:priv|export|inline|noinline)\\s+)*)(func)\\s+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
         "1": {
           "name": "storage.modifier.flag"
@@ -174,7 +174,7 @@
       }
     },
     "operator-decl": {
-      "match": "^(?:(priv)\\s+)?(operator)\\s*(==|<<|>>|\\+=|and\\b|or\\b|xor\\b|[-+*/%<=])",
+      "match": "^\\s*((?:(?:priv|export|inline|noinline)\\s+)*)(operator)\\s*(\\[\\]=|\\[:\\]|\\[\\]|==|<<|>>|\\+=|[A-Za-z_][A-Za-z0-9_]*|[-+*/%<=])",
       "captures": {
         "1": {
           "name": "storage.modifier.flag"
@@ -211,15 +211,18 @@
       }
     },
     "context-decl": {
-      "match": "^(?:(priv)\\s+)?(context)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "match": "^(?:(priv)\\s+)?(?:(shared|inherited)\\s+)?(context)\\s+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
         "1": {
           "name": "storage.modifier.flag"
         },
         "2": {
-          "name": "keyword.other.flag"
+          "name": "storage.modifier.flag"
         },
         "3": {
+          "name": "keyword.other.flag"
+        },
+        "4": {
           "name": "constant.language.flag"
         }
       }
@@ -243,7 +246,7 @@
     },
     "constants": {
       "name": "constant.language.flag",
-      "match": "\\b(true|false|null|IterationEnd)\\b"
+      "match": "\\b(true|false|null|inf|nan|IterationEnd)\\b"
     },
     "at-builtins": {
       "comment": "@here, @linux, @compile_error...",
@@ -252,33 +255,24 @@
     },
     "builtins": {
       "name": "support.function.builtin.flag",
-      "match": "\\b(print|eprint|ptr|sizeof|can_assign)\\b(?=\\s*\\()"
+      "match": "\\b(print|eprint|ptr)\\b(?=\\()"
     },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.flag",
-          "match": "\\b(and|as|break|continue|defer|elif|else|for|if|in|is|not|or|try|trust|where|while|xor|iferror|ifnull)\\b"
+          "match": "\\b(if|elif|else|while|for|in|reverse|switch|case|break|continue|return|assert|defer|with|pass|and|or|xor|not|is|as|try|trust|parallel|iferror|ifnull|where)\\b"
         },
         {
-          "comment": "reverse is a keyword right after in.",
-          "name": "keyword.control.flag",
-          "match": "(?<=\\bin\\s)reverse\\b"
-        },
-        {
-          "comment": "Keywords that start a statement.",
-          "match": "^\\s*(switch|case|with|return)\\b",
-          "captures": {
-            "1": {
-              "name": "keyword.control.flag"
-            }
-          }
+          "comment": "type before a type parameter: kind: type $T.",
+          "name": "keyword.other.flag",
+          "match": "\\btype\\b(?=\\s+\\$)"
         }
       ]
     },
     "types": {
       "name": "support.type.flag",
-      "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|usize|f32|f64|bool|bytes|str|strview|cstr|slice|list|array|map|fixmap)\\b"
+      "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|bool8|bool16|bool32|bool64|bytes|cstr|wstr|str|strview|list|listview|map|ring|array|fixmap|simd|atomic|never)\\b"
     },
     "function-call": {
       "match": "\\b(?:([A-Za-z_][A-Za-z0-9_]*)\\s*\\.\\s*)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
@@ -298,7 +292,7 @@
     },
     "operators": {
       "name": "keyword.operator.flag",
-      "match": "(->|:=|==|!=|<=|>=|\\+=|-=|\\*=|/=|%=|\\.\\.|\\.\\*|<<|>>|\\|\\||[-+*/%<>=|?&])"
+      "match": "(->|:=|==|!=|<=|>=|\\+=|-=|\\*=|/=|%=|\\.\\.=|\\.\\.|\\.\\*|<<|>>|\\|\\||[-+*/%<>=|?&])"
     },
     "variables": {
       "name": "variable.other.flag",
