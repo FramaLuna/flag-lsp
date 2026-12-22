@@ -7,7 +7,7 @@ on:
   pull_request:
 
 env:
-  FLAG: std-expand-io
+  FLAG: v0.8.0
 
 jobs:
   flagls:
