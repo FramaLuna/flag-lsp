@@ -7,7 +7,7 @@ on:
   pull_request:
 
 env:
-  FLAG: v0.1.0
+  FLAG: v0.8.0
 
 jobs:
   flagls:

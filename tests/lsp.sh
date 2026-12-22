@@ -16,7 +16,7 @@ case $(uname) in MINGW*|MSYS*|CYGWIN*)
 esac
 printf 'func main() -> i32:\n    x := helper(2)\n    print(area(x, "wide"))\n    return 0\n' > "$ws/app/main.flg"
 printf 'func helper(n: i32) -> i32:\n    return n * 2\n\nfunc area(r: f32) -> f32:\n    return r * r\n\nfunc area(w: i32, h: i32) -> i32:\n    return w * h\n' > "$ws/app/util.flg"
-printf 'func main() -> i32:\n    names: &list[i32]\n    append(names, 1)\n    return 0\n' > "$ws/leak/main.flg"
+printf 'func main() -> i32:\n    names: &list[i32] = heap([])\n    append(names, 1)\n    return 0\n' > "$ws/leak/main.flg"
 printf 'func main() -> i32:\n    return 0\n' > "$ws/scripts/a.flg"
 printf 'func main() -> i32:\n    return 1\n' > "$ws/scripts/b.flg"
 printf 'func main() -> i32:\n    return nope\n' > "$ws/skip/x.flg"
