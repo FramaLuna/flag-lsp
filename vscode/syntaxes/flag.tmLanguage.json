@@ -174,7 +174,7 @@
       }
     },
     "operator-decl": {
-      "match": "^\\s*((?:(?:priv|export|inline|noinline)\\s+)*)(operator)\\s*(\\[\\]=|\\[:\\]|\\[\\]|==|<<|>>|\\+=|[A-Za-z_][A-Za-z0-9_]*|[-+*/%<=])",
+      "match": "^\\s*((?:(?:priv|export|inline|noinline)\\s+)*)(operator)\\s*(\\[\\]=|\\[:\\]|\\[\\]|\\.\\.|[-+*/%=<>]=|<<|>>|[A-Za-z_][A-Za-z0-9_]*|[-+*/%<>=])",
       "captures": {
         "1": {
           "name": "storage.modifier.flag"
@@ -272,7 +272,7 @@
     },
     "types": {
       "name": "support.type.flag",
-      "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|bool8|bool16|bool32|bool64|bytes|cstr|wstr|str|strview|list|listview|map|ring|array|fixmap|simd|atomic|never)\\b"
+      "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|byte|bool|bool8|bool16|bool32|bool64|bytes|bytesslice|bytesview|cstr|wstr|str|strview|list|listslice|listview|map|ring|array|fixmap|simd|atomic|emptyarray|emptyfixmap|never)\\b"
     },
     "function-call": {
       "match": "\\b(?:([A-Za-z_][A-Za-z0-9_]*)\\s*\\.\\s*)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",

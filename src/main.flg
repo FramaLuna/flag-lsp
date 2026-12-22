@@ -31,8 +31,8 @@ context server:
     memory: bool
 
 func main() -> i32:
-    server.compiler = dir_of(executable()) + "flagc"
-    if not exists(server.compiler) and not exists(server.compiler + ".exe"):
+    server.compiler = file_dir(program_path()) + "flagc"
+    if not path_exists(server.compiler) and not path_exists(server.compiler + ".exe"):
         server.compiler = "flagc"
     server.scratch = (env("TEMP") ifnull "/tmp") + "/flagls-" + getpid() + ".overlay"
     while true:
@@ -49,45 +49,46 @@ func receive() -> &strview|null:
         head := find(text, "\r\n\r\n")
         if head is i64:
             length := 0
-            for line in split(text[0:head], "\r\n"):
+            for line in split(text[:head], "\r\n"):
                 if starts_with(line, "Content-Length:"):
-                    given := parse_int(trim(line[15:line.len]))
+                    given := parse_int(trim(line[15:]))
                     if given is i64 and given >= 0:
                         length = given
             if text.len >= head + 4 + length:
                 body := tmp(text[head + 4:head + 4 + length])
-                server.input = text[head + 4 + length:text.len]
+                server.input = text[head + 4 + length:]
                 return body
         if server.waiting.len > 0 and not ready(stdin, 0.15):
             with scratch():
                 check_next()
-        elif read(stdin, server.input, 65536) iferror 0 == 0:
-            return null
+        else:
+            data := read_bytes(stdin, 65536) iferror null ifnull return null
+            server.input += view(data)
 
 func handle(s: &strview) -> bool:
     d := parse_json(s)
     if d is NotJson:
         return true
     defer free(d)
-    method := text(d, get(d, 0, "method")) ifnull ""
-    id := get(d, 0, "id")
-    id_text: &strview = "null"
-    if id is i64:
-        id_text = raw(d, id)
-    params := get(d, 0, "params")
-    path := uri_path(text(d, get(d, params, "textDocument.uri")) ifnull "")
+    method: &strview = d["method"] ifnull ""
+    id: &strview = "null"
+    if kind(d["id"]) != Nothing:
+        id = "" + d["id"]
+    params := d["params"]
+    document: &strview = params["textDocument"]["uri"] ifnull ""
+    path := uri_path(document)
     switch method:
     case "initialize":
-        server.root = uri_path(text(d, get(d, params, "rootUri")) ifnull "")
-        list := get(d, params, "initializationOptions.exclude")
-        for i in 0..count(d, list):
-            entry: &str = heap(text(d, item(d, list, i)) ifnull "")
+        root: &strview = params["rootUri"] ifnull ""
+        server.root = uri_path(root)
+        options := params["initializationOptions"]
+        for item in options["exclude"]:
+            entry: &strview = item ifnull ""
             while ends_with(entry, "/"):
-                entry.len -= 1
-            append(server.exclude, entry)
-        memory := boolean(d, get(d, params, "initializationOptions.memory"))
-        server.memory = memory is bool and memory
-        reply(id_text, "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true}}")
+                entry = entry[:-1]
+            append(server.exclude, heap(entry))
+        server.memory = options["memory"] iferror false
+        reply(id, "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true}}")
     case "initialized":
         found := walk_dir(server.root)
         if found is &listview[&strview]:
@@ -95,10 +96,9 @@ func handle(s: &strview) -> bool:
                 if ends_with(file, ".flg"):
                     wait(file)
     case "textDocument/didOpen", "textDocument/didChange":
-        content := text(d, get(d, params, "textDocument.text")) ifnull ""
-        changes := get(d, params, "contentChanges")
-        if count(d, changes) > 0:
-            content = text(d, get(d, item(d, changes, count(d, changes) - 1), "text")) ifnull ""
+        content: &strview = params["textDocument"]["text"] ifnull ""
+        for change in params["contentChanges"]:
+            content = change["text"] ifnull ""
         forget(path)
         append(server.documents, Opened{heap(path), heap(content)})
         wait(path)
@@ -106,14 +106,14 @@ func handle(s: &strview) -> bool:
         forget(path)
         wait(path)
     case "textDocument/hover", "textDocument/definition":
-        row := integer(d, get(d, params, "position.line"))
-        units_in := integer(d, get(d, params, "position.character"))
+        row: i64|NotInt = params["position"]["line"]
+        units_in: i64|NotInt = params["position"]["character"]
         result: &strview = "null"
         if row is i64 and units_in is i64 and not excluded(path):
             code := text_of(path)
             start := line_start(code, row + 1)
             at := start
-            while at < code.len and items(code)[at] != '\n' and units(code, start, at) < units_in:
+            while at < code.len and code[at] != '\n' and units(code, start, at) < units_in:
                 at += 1
             files: &list[&strview] = heap([])
             defer free(files)
@@ -124,23 +124,23 @@ func handle(s: &strview) -> bool:
                 if method == "textDocument/definition" and starts_with(answer, "definition "):
                     if found.len > 0:
                         found += ","
-                    found += location(place(answer[11:answer.len]))
+                    found += location(place(answer[11:]))
                 elif method == "textDocument/hover" and starts_with(answer, "hover "):
                     if found.len > 0:
                         found += "\n"
-                    found += answer[6:answer.len]
+                    found += answer[6:]
             if found.len > 0 and method == "textDocument/definition":
                 result = "[" + found + "]"
             elif found.len > 0:
                 result = "{\"contents\":{\"kind\":\"markdown\",\"value\":" + quoted("```flag\n" + found + "\n```") + "}}"
-        reply(id_text, result)
+        reply(id, result)
     case "shutdown":
-        reply(id_text, "null")
+        reply(id, "null")
     case "exit":
         return false
     case:
-        if id is i64:
-            send("{\"jsonrpc\":\"2.0\",\"id\":" + id_text + ",\"error\":{\"code\":-32601,\"message\":\"flagls does not handle " + method + "\"}}")
+        if id != "null":
+            send("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":-32601,\"message\":\"flagls does not handle " + method + "\"}}")
     return true
 
 func check_next():
@@ -165,19 +165,19 @@ func check_next():
                 severity = 1
                 if starts_with(line, "warning: "):
                     severity = 2
-                message = line[trust find(line, " ") + 1:line.len]
+                message = line[trust find(line, " ") + 1:]
                 origin = ""
                 related.len = 0
             elif starts_with(line, "note: "):
-                note = line[6:line.len]
+                note = line[6:]
             elif starts_with(line, "status ") and line != "status 0" and message.len == 0:
                 message = "flagc stopped with " + line
             elif starts_with(line, "  --> ") and message.len > 0 and origin.len == 0:
-                origin = line[6:line.len]
+                origin = line[6:]
             elif starts_with(line, "  --> ") and message.len > 0:
                 if related.len > 0:
                     related += ","
-                related += "{\"location\":" + location(place(line[6:line.len])) + ",\"message\":" + quoted(note) + "}"
+                related += "{\"location\":" + location(place(line[6:])) + ",\"message\":" + quoted(note) + "}"
         if message.len > 0:
             append(fresh, diagnostic(key, severity, message, origin, related, files))
     touched: &list[&strview] = heap([])
@@ -212,17 +212,12 @@ func check_next():
             body += "]}}"
             send(body)
             free(body)
-    left: &list[&str] = heap([])
-    for w in server.waiting:
-        done := w == path
-        for f in files:
-            done = done or w == f
-        if done:
-            free(w)
+    i := 0
+    while i < server.waiting.len:
+        if server.waiting[i] == path or contains(files, server.waiting[i]):
+            free(remove(server.waiting, i))
         else:
-            append(left, w)
-    free(server.waiting)
-    server.waiting = left
+            i += 1
 
 func diagnostic(key: &strview, severity: i64, message: &strview, origin: &strview, related: &strview, files: &listview[&strview]) -> Shown:
     spot := origin
@@ -235,16 +230,16 @@ func place(text: &strview) -> Place:
     cuts: &list[i64] = heap([])
     defer free(cuts)
     for i in 0..text.len:
-        if items(text)[i] == ':':
+        if text[i] == ':':
             append(cuts, i)
     out := Place{text, 1, 1}
     if cuts.len >= 2:
         a := cuts[cuts.len - 2]
         b := cuts[cuts.len - 1]
         line := parse_int(text[a + 1:b])
-        column := parse_int(text[b + 1:text.len])
+        column := parse_int(text[b + 1:])
         if line is i64 and column is i64 and line > 0 and column > 0:
-            out = Place{text[0:a], line, column}
+            out = Place{text[:a], line, column}
     return out
 
 func location(p: Place) -> &strview:
@@ -254,37 +249,37 @@ func span(p: Place) -> &strview:
     code := text_of(p.path)
     start := line_start(code, p.line)
     at := start
-    while at < code.len and at < start + p.column - 1 and items(code)[at] != '\n':
+    while at < code.len and at < start + p.column - 1 and code[at] != '\n':
         at += 1
     first := units(code, start, at)
-    if at < code.len and items(code)[at] != '\n':
+    if at < code.len and code[at] != '\n':
         at += 1
-    while at < code.len and is_word(items(code)[at]) and is_word(items(code)[at - 1]):
+    while at < code.len and is_word(code[at]) and is_word(code[at - 1]):
         at += 1
     return "{\"start\":{\"line\":" + (p.line - 1) + ",\"character\":" + first + "},\"end\":{\"line\":" + (p.line - 1) + ",\"character\":" + units(code, start, at) + "}}"
 
 func units(code: &strview, from: i64, to: i64) -> i64:
     n := 0
     for i in from..to:
-        b := items(code)[i]
+        b := code[i]
         if b < 0x80 or b >= 0xC0:
             n += 1 + i64(b >= 0xF0)
     return n
 
-func is_word(b: u8) -> bool:
+func is_word(b: byte) -> bool:
     return b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_' or b >= 0x80
 
 func line_start(code: &strview, line: i64) -> i64:
     at := 0
     row := 1
     while row < line and at < code.len:
-        if items(code)[at] == '\n':
+        if code[at] == '\n':
             row += 1
         at += 1
     return at
 
 func program(path: &strview, files: *&list[&strview]) -> &strview:
-    folder := dir_of(path)
+    folder := file_dir(path)
     folder.len -= 1
     mains := 0
     names := list_dir(folder)
@@ -316,11 +311,11 @@ func flagc(files: &listview[&strview], at: &strview) -> &strview:
     elif server.memory:
         append(command, "-memory")
     append(command, files)
-    said: &str = heap("")
+    got := run_with_output(command)
+    if got is FsError:
+        return "error: " + got
+    status, said := got
     defer free(said)
-    status := output(command, said)
-    if status is FsError:
-        return "error: " + status
     return said + "\nstatus " + status
 
 func text_of(path: &strview) -> &strview:
@@ -330,9 +325,8 @@ func text_of(path: &strview) -> &strview:
     code := read_file(path)
     if code is FsError:
         return ""
-    kept := tmp(code)
-    free(code)
-    return kept
+    defer free(code)
+    return tmp(view(code))
 
 func forget(path: &strview):
     for i in 0..server.documents.len:
@@ -345,9 +339,9 @@ func forget(path: &strview):
 func excluded(path: &strview) -> bool:
     if path.len <= server.root.len or not starts_with(path, server.root):
         return false
-    rel := path[server.root.len + 1:path.len]
+    rel := path[server.root.len + 1:]
     for e in server.exclude:
-        if rel == e or rel.len > e.len and starts_with(rel, e) and items(rel)[e.len] == '/':
+        if rel == e or rel.len > e.len and starts_with(rel, e) and rel[e.len] == '/':
             return true
     return false
 
@@ -371,16 +365,16 @@ func uri_path(uri: &strview) -> &strview:
     at := 7
     while at < uri.len:
         code: u64|null = null
-        if items(uri)[at] == '%' and at + 2 < uri.len:
+        if uri[at] == '%' and at + 2 < uri.len:
             code = parse_hex(uri[at + 1:at + 3])
         if code is u64:
-            add_byte(out, u8(code))
+            add_byte(out, byte(code))
             at += 3
         else:
-            add_byte(out, items(uri)[at])
+            add_byte(out, uri[at])
             at += 1
-    if out.len > 2 and items(out)[2] == ':':
-        return tmp(out[1:out.len])
+    if out.len > 2 and out[2] == ':':
+        return tmp(out[1:])
     return tmp(out)
 
 func uri(path: &strview) -> &strview:
@@ -389,10 +383,13 @@ func uri(path: &strview) -> &strview:
     defer free(out)
     if not starts_with(path, "/"):
         out += "/"
-    for b in items(path):
+    data: &bytesview = path
+    for b in data:
         if is_word(b) and b < 0x80 or b == '/' or b == '.' or b == '-' or b == '~':
             add_byte(out, b)
         else:
-            out += "%" + digits[b / 16:b / 16 + 1] + digits[b % 16:b % 16 + 1]
+            out += "%"
+            add_byte(out, digits[u8(b) >> 4])
+            add_byte(out, digits[u8(b) and 15])
     out += "\""
     return tmp(out)
